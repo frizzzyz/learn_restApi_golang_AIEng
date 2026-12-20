@@ -1,9 +1,11 @@
-# POS REST API (Golang + Gin + PostgreSQL)
+# POS REST API + Asisten Dokumentasi POS (Golang + Gin + PostgreSQL + Gemini)
 
-Fondasi proyek mengikuti `PRD_POS_REST_API_Golang_Gin_PostgreSQL.md`. Fase 1
-sampai 7 sudah jalan: server, PostgreSQL, migrasi, CRUD kategori dan produk,
-login JWT, pembatasan role, checkout tunai, riwayat transaksi, ringkasan
-dashboard, dan pengaturan status meja manual.
+Proyek ini berisi dua bagian yang berjalan terpisah:
+
+- **POS Kopi Senja**: REST API Go + Gin + PostgreSQL dengan frontend kasir React + Vite di `web/`. Fase 1 sampai 7 sudah jalan: server, PostgreSQL, migrasi, CRUD kategori dan produk, login JWT, pembatasan role, checkout tunai, riwayat transaksi, ringkasan dashboard, dan pengaturan status meja manual.
+- **Asisten Dokumentasi POS**: CLI Python di `pos-docs-assistant/` untuk menjawab pertanyaan tentang POS berdasarkan dokumen Markdown yang sudah diperiksa. Pencarian dan masking berjalan lokal (SQLite FTS5), lalu hanya potongan berstatus `approved` yang dikirim ke Gemini (`gemini-3.8-flash`). Asisten tidak mengakses database transaksi atau endpoint POS.
+
+Panduan instalasi lengkap dari nol (POS + konfigurasi AI): [`PANDUAN_INSTALASI.md`](PANDUAN_INSTALASI.md). Acuan asisten: [`PRD_POS_REST_API.md`](PRD_POS_REST_API.md). Detail skema, masking, dan batas keamanan asisten: [`pos-docs-assistant/README.md`](pos-docs-assistant/README.md).
 
 ## Yang sudah ada
 
@@ -26,6 +28,10 @@ dashboard, dan pengaturan status meja manual.
 - Graceful shutdown.
 - Frontend kasir React + Vite di `web/`: login ke API, katalog dari database, meja dari database, keranjang, pembayaran tunai, struk, dan riwayat dengan log.
 - Lapisan keamanan API: security header, batas body, rate limit login dan API, timeout HTTP server, serta rate limit memakai IP koneksi langsung.
+- Asisten dokumentasi AI di `pos-docs-assistant/`: indeks lokal SQLite FTS5 (skema v2), masking lokal, alur review `pending`/`approved`/`blocked`, dan klien Gemini tanpa retry/fallback otomatis.
+- CLI asisten: `index` (bangun indeks), `review` (setujui/blokir potongan), `ask` (pratinjau lokal, kirim hanya dengan `--send` dan konfirmasi `KIRIM`), serta `smoke` (tes koneksi dengan prompt sintetis).
+- Hanya potongan `approved` yang boleh dikirim ke Gemini. Masking lokal mengganti email, angka minimal 7 digit, dan nilai `redact` dengan `[DISAMARKAN]`; pola kredensial yang dikenali ditolak.
+- 48 tes Python lulus memakai data sintetis dan provider tiruan (tanpa jaringan); `go test ./...` lulus.
 
 ## Struktur
 
@@ -54,13 +60,21 @@ golang_RestApi/
 │   ├── src/lib/                 klien API, tipe, format uang dan waktu
 │   ├── src/store/pos.tsx        sesi, katalog, meja, keranjang, dan struk
 │   └── src/styles.css           seluruh tampilan
+├── pos-docs-assistant/          asisten dokumentasi AI (Python, tanpa dependensi)
+│   ├── src/                     CLI assistant, klien Gemini, masker, skema dan query SQL
+│   ├── docs/                    salinan dokumen yang sudah diperiksa dan dimasking
+│   └── eval/                    tes, aturan sintetis, pertanyaan contoh
 ├── migrations/                  file SQL + embed
 ├── docker-compose.yml
+├── PANDUAN_INSTALASI.md         panduan instalasi lengkap POS + asisten AI
+├── PRD_POS_REST_API.md          PRD asisten dokumentasi
 ├── .env.example
 └── go.mod
 ```
 
 ## Menjalankan
+
+Panduan langkah demi langkah lengkap ada di [`PANDUAN_INSTALASI.md`](PANDUAN_INSTALASI.md). Ringkasnya untuk POS:
 
 1. Siapkan `.env` dari contoh, lalu isi password dan `JWT_SECRET`:
 
@@ -246,10 +260,62 @@ Catatan isinya:
 - Keranjang disimpan di memori React, bukan `localStorage`. Menekan F5
   mengosongkan keranjang.
 - Pajak, diskon, dan metode selain tunai sengaja tidak ada, sesuai batas MVP
-  di PRD.
+  POS.
 - `npm run build` menghasilkan `web/dist`. Untuk produksi, file itu bisa
   disajikan Gin atau reverse proxy. Di dev, `/api` diteruskan ke
   `127.0.0.1:8080` lewat `vite.config.ts`.
+
+## Asisten Dokumentasi POS (AI)
+
+CLI di `pos-docs-assistant/` menjawab pertanyaan tentang POS berdasarkan dokumen Markdown yang sudah diperiksa di `pos-docs-assistant/docs/`. Pencarian dan masking berjalan lokal; Gemini hanya merangkai jawaban dari potongan yang disetujui. Cukup Python 3.10+ dengan SQLite FTS5, tanpa dependensi pip. Jalankan semua perintah dari root repo.
+
+1. Setel API key di terminal PowerShell yang menjalankan CLI. Key hanya dibaca dari environment variable saat runtime; CLI **tidak** membaca `.env`. Jangan tulis nilainya di repo atau argumen terminal:
+
+   ```powershell
+   $secret = Read-Host "Gemini API key" -AsSecureString
+   $env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new("", $secret).Password
+   $env:GEMINI_MODEL = "gemini-3.8-flash"
+   Remove-Variable secret
+   ```
+
+   `GEMINI_MODEL` default-nya `gemini-3.8-flash`. Cek isi tanpa menampilkan nilai: `if ($env:GEMINI_API_KEY) { "kunci terisi" } else { "kunci kosong" }`.
+
+2. Tes koneksi (opsional, mengirim prompt sintetis `Balas hanya dengan OK.`):
+
+   ```powershell
+   python -B pos-docs-assistant/src/assistant.py smoke --send
+   ```
+
+   Ketik `KIRIM`. Tidak ada dokumen yang dikirim.
+
+3. Bangun indeks lokal, lalu setujui potongan:
+
+   ```powershell
+   python -B pos-docs-assistant/src/assistant.py index --rules pos-docs-assistant/eval/rules.synthetic.json
+   python -B pos-docs-assistant/src/assistant.py review --rules pos-docs-assistant/eval/rules.synthetic.json
+   python -B pos-docs-assistant/src/assistant.py review --rules pos-docs-assistant/eval/rules.synthetic.json --id 1
+   ```
+
+   Contoh `docs/pos-ringkas.md` menghasilkan tiga potongan `pending`. Periksa tiap potongan lalu ketik `SETUJUI` (boleh dikirim ke AI) atau `BLOKIR`. Rebuild mengganti seluruh indeks dan menghapus semua persetujuan.
+
+4. Pratinjau tanpa jaringan, lalu kirim setelah memeriksa:
+
+   ```powershell
+   python -B pos-docs-assistant/src/assistant.py ask --rules pos-docs-assistant/eval/rules.synthetic.json --question-file pos-docs-assistant/eval/question.synthetic.txt
+   python -B pos-docs-assistant/src/assistant.py ask --rules pos-docs-assistant/eval/rules.synthetic.json --question-file pos-docs-assistant/eval/question.synthetic.txt --send
+   ```
+
+   Dengan `--send`, CLI menampilkan pertanyaan dan sumber lalu meminta konfirmasi `KIRIM` sebelum satu request ke Gemini. Tanpa `--send`, tanpa konfirmasi, atau saat tidak ada potongan `approved`, tidak ada request.
+
+Aturan penting:
+
+- Hanya potongan `approved` yang boleh dikirim ke AI; `pending` dan `blocked` tidak. Tanpa hasil pencarian yang disetujui, CLI menjawab `Tidak ditemukan di dokumentasi.` tanpa memanggil Gemini.
+- Masking lokal mengganti email, rangkaian minimal 7 digit, dan nilai `redact` dengan `[DISAMARKAN]`. Pola kredensial yang dikenali ditolak. Tidak ada auto-approval.
+- Untuk dokumen sendiri: simpan dokumen asli dan aturan di folder lokal di luar repo, jalankan `src/mask.py`, periksa hasilnya, salin hanya `masked_text` yang aman ke `pos-docs-assistant/docs/<nama-aman>.md`, lalu `index` dan review ulang. Jangan masukkan data pelanggan asli ke repo, indeks, atau request.
+- Klien memakai timeout 90 detik, tanpa retry atau fallback otomatis. Error autentikasi, model tidak tersedia, kuota habis, timeout, atau ID sumber palsu ditampilkan tanpa body respons mentah. Akses model dan Free Tier mengikuti akun Google yang dipakai.
+- `index.db` dan `.env` diabaikan git. Jangan jalankan `index` bersamaan dengan `review`/`ask`.
+
+Detail skema indeks, aturan masking, dan batas keamanan: [`pos-docs-assistant/README.md`](pos-docs-assistant/README.md).
 
 ## Alur request
 
@@ -277,6 +343,17 @@ Aturan yang dipegang sejak awal:
 - API hanya memercayai alamat koneksi langsung (`SetTrustedProxies(nil)`), supaya `X-Forwarded-For` tidak bisa dipalsukan untuk melewati rate limit. Kalau API diletakkan di balik reverse proxy, daftarkan alamat proxy itu di `cmd/api/main.go`; tanpa itu semua klien terlihat memakai IP proxy yang sama.
 - Token frontend disimpan di `localStorage`. Ini membuat token terbaca oleh JavaScript jika ada XSS. Untuk produksi, sajikan frontend dengan CSP ketat dan pertimbangkan cookie `HttpOnly` beserta proteksi CSRF sebagai langkah berikutnya.
 
+## Pengujian
+
+Dari root repo:
+
+```powershell
+go test ./...
+python -B -W error::ResourceWarning -m unittest discover -s pos-docs-assistant/eval -p "test_*.py"
+```
+
+Tes Python berjumlah 48 dan memakai data sintetis serta provider tiruan, tidak menghubungi Gemini. Build frontend diuji dengan `cd web` lalu `npm run build`.
+
 ## Catatan Windows
 
 - Simpan `.env` tanpa BOM. PowerShell 5.1 menambahkan BOM pada `Set-Content -Encoding utf8`,
@@ -284,17 +361,19 @@ Aturan yang dipegang sejak awal:
   harus `41 50 50` (teks `APP`), bukan `EF BB BF`.
 - Kalau `go` menolak menulis cache karena `Access is denied`, arahkan `GOPATH`
   ke folder yang bisa ditulis, misalnya `%LOCALAPPDATA%\go`.
+- CLI asisten tidak membaca `.env`; setel `GEMINI_API_KEY` dan `GEMINI_MODEL` di environment terminal yang menjalankan perintah. Key yang disetel di terminal lain tidak terbaca.
 
 ## Langkah berikutnya
 
-Sesuai roadmap PRD:
+POS:
 
-1. ~~Fase 2: model, DTO, repository, service, dan CRUD kategori serta produk.~~
-2. ~~Fase 3: migration dan constraint database.~~
-3. ~~Fase 4: login, JWT, role, middleware otorisasi.~~
-4. ~~Fase 5: stok masuk, penyesuaian, riwayat pergerakan stok.~~
-   Dibatalkan atas permintaan: stok dihapus dari produk.
-5. ~~Fase 6: checkout dengan transaksi database dan row locking.~~
-6. ~~Fase 7: riwayat transaksi dan laporan harian.~~
-7. Fase 8: test dan dokumentasi Swagger.
-8. Fase 9: Docker image untuk aplikasi.
+1. Fase 8: test dan dokumentasi Swagger.
+2. Fase 9: Docker image untuk aplikasi.
+
+Roadmap POS yang sudah selesai: Fase 2 (model, DTO, repository, service, CRUD kategori dan produk), Fase 3 (migration dan constraint database), Fase 4 (login, JWT, role, middleware otorisasi), Fase 6 (checkout dengan transaksi database), dan Fase 7 (riwayat transaksi dan laporan harian). Fase 5 (stok) dibatalkan atas permintaan: stok dihapus dari produk.
+
+Asisten Dokumentasi POS:
+
+1. Uji `smoke --send` ke Gemini sudah berhasil dengan prompt sintetis.
+2. Lanjutkan evaluasi `ask --send` dengan pertanyaan sintetis serta kasus di `PRD_POS_REST_API.md` memakai kuota Free Tier yang tersedia.
+3. Kualitas jawaban, ketahanan terhadap prompt injection, dan perilaku batas kuota masih perlu diuji dengan API sungguhan.
