@@ -26,3 +26,26 @@ node_modules/
 dist/
 .env
 .env.*
+
+# Indeks lokal asisten dokumentasi (SQLite + jurnal/WAL/temp)
+pos-docs-assistant/*.db*
+
+# Kredensial dan kunci lokal
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+
+# Python: cache dan hasil pengujian
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Artefak lokal asisten (bukan sumber tes)
+pos-docs-assistant/private/
+pos-docs-assistant/*.sqlite*
+pos-docs-assistant/*.tmp
