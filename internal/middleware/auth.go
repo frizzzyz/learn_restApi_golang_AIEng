@@ -19,9 +19,10 @@ const userContextKey = "auth_user"
 
 // AuthUser adalah data pengguna yang sudah diverifikasi pada request ini.
 type AuthUser struct {
-	ID   uint64
-	Name string
-	Role string
+	ID        uint64
+	Name      string
+	Role      string
+	TokenHash string
 }
 
 // Auth memverifikasi Bearer token, lalu memuat ulang pengguna dari database.
@@ -50,6 +51,17 @@ func Auth(tokens *security.TokenManager, users repository.UserRepository) gin.Ha
 			return
 		}
 
+		hash := security.TokenHash(rawToken)
+		valid, err := users.ValidSession(c.Request.Context(), userID, hash)
+		if err != nil {
+			log.Printf("auth: gagal memeriksa sesi")
+			response.Fail(c, http.StatusInternalServerError, "terjadi kesalahan pada server")
+			return
+		}
+		if !valid {
+			response.Fail(c, http.StatusUnauthorized, "sesi tidak berlaku, silakan login ulang")
+			return
+		}
 		user, err := users.FindByID(c.Request.Context(), userID)
 		if err != nil {
 			var appErr *apperr.Error
@@ -57,7 +69,7 @@ func Auth(tokens *security.TokenManager, users repository.UserRepository) gin.Ha
 				response.Fail(c, http.StatusUnauthorized, "sesi tidak berlaku, silakan login ulang")
 				return
 			}
-			log.Printf("auth: gagal memuat pengguna %d: %v", userID, err)
+			log.Printf("auth: gagal memuat pengguna")
 			response.Fail(c, http.StatusInternalServerError, "terjadi kesalahan pada server")
 			return
 		}
@@ -71,7 +83,7 @@ func Auth(tokens *security.TokenManager, users repository.UserRepository) gin.Ha
 			return
 		}
 
-		c.Set(userContextKey, AuthUser{ID: user.ID, Name: user.Name, Role: user.Role.Name})
+		c.Set(userContextKey, AuthUser{ID: user.ID, Name: user.Name, Role: user.Role.Name, TokenHash: hash})
 		c.Next()
 	}
 }

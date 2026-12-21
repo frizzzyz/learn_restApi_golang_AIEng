@@ -37,6 +37,7 @@ type PaymentResponse struct {
 
 type SaleResponse struct {
 	ID            uint64             `json:"id"`
+	ShiftID       *uint64            `json:"shift_id"`
 	InvoiceNumber string             `json:"invoice_number"`
 	Cashier       UserSummary        `json:"cashier"`
 	TableLabel    string             `json:"table_label"`
@@ -85,6 +86,7 @@ func NewSaleResponse(sale *model.Sale) SaleResponse {
 
 	response := SaleResponse{
 		ID:            sale.ID,
+		ShiftID:       sale.ShiftID,
 		InvoiceNumber: sale.InvoiceNumber,
 		Cashier:       cashier,
 		TableLabel:    tableLabel,

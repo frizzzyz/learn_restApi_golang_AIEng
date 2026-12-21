@@ -16,6 +16,8 @@ type AuthService struct {
 	dummyHash string
 }
 
+var ErrInvalidCredentials error = apperr.Unauthorized("email atau kata sandi salah")
+
 func NewAuthService(users repository.UserRepository, tokens *security.TokenManager) *AuthService {
 	// Hash tiruan supaya waktu respons untuk email yang tidak terdaftar
 	// kurang lebih sama dengan email yang ada.
@@ -37,7 +39,10 @@ func (s *AuthService) Login(ctx context.Context, req dto.LoginRequest) (dto.Logi
 	}
 
 	valid, err := security.VerifyPassword(req.Password, user.PasswordHash)
-	if err != nil || !valid {
+	if err != nil {
+		return dto.LoginResponse{}, err
+	}
+	if !valid {
 		return dto.LoginResponse{}, invalidCredentials()
 	}
 
@@ -55,6 +60,9 @@ func (s *AuthService) Login(ctx context.Context, req dto.LoginRequest) (dto.Logi
 		return dto.LoginResponse{}, err
 	}
 
+	if err := s.users.CreateSession(ctx, user, security.TokenHash(token), expiresAt); err != nil {
+		return dto.LoginResponse{}, err
+	}
 	return dto.LoginResponse{
 		Token:     token,
 		TokenType: "Bearer",
@@ -63,6 +71,10 @@ func (s *AuthService) Login(ctx context.Context, req dto.LoginRequest) (dto.Logi
 	}, nil
 }
 
+func (s *AuthService) Logout(ctx context.Context, userID uint64, tokenHash string) error {
+	return s.users.RevokeSession(ctx, userID, tokenHash)
+}
+
 func invalidCredentials() error {
-	return apperr.Unauthorized("email atau kata sandi salah")
+	return ErrInvalidCredentials
 }

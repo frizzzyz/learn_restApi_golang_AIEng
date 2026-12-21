@@ -3,6 +3,7 @@ package security
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
@@ -101,6 +102,10 @@ func NewTokenManager(secret string, ttl time.Duration) *TokenManager {
 }
 
 func (m *TokenManager) Issue(userID uint64, name, role string) (string, time.Time, error) {
+	id := make([]byte, 32)
+	if _, err := rand.Read(id); err != nil {
+		return "", time.Time{}, err
+	}
 	now := time.Now()
 	expiresAt := now.Add(m.ttl)
 
@@ -108,6 +113,7 @@ func (m *TokenManager) Issue(userID uint64, name, role string) (string, time.Tim
 		Name: name,
 		Role: role,
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        base64.RawURLEncoding.EncodeToString(id),
 			Issuer:    tokenIssuer,
 			Subject:   strconv.FormatUint(userID, 10),
 			IssuedAt:  jwt.NewNumericDate(now),
@@ -122,6 +128,11 @@ func (m *TokenManager) Issue(userID uint64, name, role string) (string, time.Tim
 	return signed, expiresAt, nil
 }
 
+func TokenHash(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return fmt.Sprintf("%x", sum)
+}
+
 func (m *TokenManager) Parse(raw string) (*Claims, error) {
 	claims := &Claims{}
 	token, err := jwt.ParseWithClaims(raw, claims, func(token *jwt.Token) (any, error) {
@@ -131,7 +142,6 @@ func (m *TokenManager) Parse(raw string) (*Claims, error) {
 		jwt.WithIssuer(tokenIssuer),
 		jwt.WithIssuedAt(),
 		jwt.WithExpirationRequired(),
-		jwt.WithLeeway(30*time.Second),
 	)
 	if err != nil {
 		return nil, errors.New("token tidak valid")

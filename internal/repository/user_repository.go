@@ -2,9 +2,12 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"pos-api/internal/apperr"
 	"pos-api/internal/model"
@@ -19,6 +22,9 @@ type UserFilter struct {
 }
 
 type UserRepository interface {
+	CreateSession(context.Context, *model.User, string, time.Time) error
+	ValidSession(context.Context, uint64, string) (bool, error)
+	RevokeSession(context.Context, uint64, string) error
 	Create(ctx context.Context, user *model.User) error
 	UpdateStatus(ctx context.Context, user *model.User) error
 	UpdatePassword(ctx context.Context, user *model.User) error
@@ -43,33 +49,82 @@ func (r *userRepository) Create(ctx context.Context, user *model.User) error {
 }
 
 func (r *userRepository) UpdateStatus(ctx context.Context, user *model.User) error {
-	result := r.db.WithContext(ctx).
-		Model(user).
-		Select("IsActive").
-		Updates(user)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return apperr.NotFound("pengguna tidak ditemukan")
-	}
-	return nil
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Serialize status changes across API instances before counting owners.
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", int64(731208002)).Error; err != nil {
+			return err
+		}
+		if !user.IsActive {
+			var current model.User
+			if err := tx.Preload("Role").First(&current, user.ID).Error; err != nil {
+				return err
+			}
+			if current.IsActive && current.Role != nil && current.Role.Name == model.RoleOwner {
+				others, err := (&userRepository{db: tx}).CountActiveOwnersExcept(ctx, user.ID)
+				if err != nil {
+					return err
+				}
+				if others == 0 {
+					return apperr.Conflict("harus ada minimal satu owner aktif", apperr.Field{Field: "is_active", Message: "owner aktif terakhir tidak boleh dinonaktifkan"})
+				}
+			}
+		}
+		result := tx.
+			Model(user).
+			Select("IsActive").
+			Updates(user)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return apperr.NotFound("pengguna tidak ditemukan")
+		}
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 }
 
-// UpdatePassword hanya mengubah hash password. Dipakai seed untuk
-// menyelaraskan akun owner dengan SEED_OWNER_PASSWORD tanpa menyentuh kolom lain.
+// Password changes and session revocation commit together, including seed resets.
 func (r *userRepository) UpdatePassword(ctx context.Context, user *model.User) error {
-	result := r.db.WithContext(ctx).
-		Model(user).
-		Select("PasswordHash").
-		Updates(user)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return apperr.NotFound("pengguna tidak ditemukan")
-	}
-	return nil
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.
+			Model(user).
+			Select("PasswordHash").
+			Updates(user)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return apperr.NotFound("pengguna tidak ditemukan")
+		}
+		return tx.Where("user_id = ?", user.ID).Delete(&model.Session{}).Error
+	})
+}
+
+func (r *userRepository) CreateSession(ctx context.Context, user *model.User, hash string, expires time.Time) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current model.User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, user.ID).Error; err != nil {
+			return err
+		}
+		// A concurrent password reset must not leave a session for the old password.
+		if !current.IsActive || current.PasswordHash != user.PasswordHash {
+			return apperr.Unauthorized("sesi tidak berlaku, silakan login ulang")
+		}
+		if err := tx.Where("user_id = ? AND expires_at <= ?", user.ID, time.Now()).Delete(&model.Session{}).Error; err != nil {
+			return err
+		}
+		return tx.Create(&model.Session{TokenHash: hash, UserID: user.ID, ExpiresAt: expires}).Error
+	})
+}
+
+func (r *userRepository) ValidSession(ctx context.Context, userID uint64, hash string) (bool, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&model.Session{}).Where("token_hash = ? AND user_id = ? AND expires_at > ?", hash, userID, time.Now()).Count(&count).Error
+	return count == 1, err
+}
+
+func (r *userRepository) RevokeSession(ctx context.Context, userID uint64, hash string) error {
+	return r.db.WithContext(ctx).Where("token_hash = ? AND user_id = ?", hash, userID).Delete(&model.Session{}).Error
 }
 
 // FindByEmail dipakai saat login, jadi email yang tidak terdaftar bukan error.

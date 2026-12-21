@@ -19,7 +19,8 @@ const migrationLockID int64 = 731208001
 // Migrate menjalankan file .sql yang belum tercatat di schema_migrations.
 // Satu file dijalankan dalam satu transaksi, jadi gagal di tengah tidak
 // meninggalkan skema setengah jadi.
-func Migrate(ctx context.Context, db *gorm.DB, fsys fs.FS) error {
+func Migrate(ctx context.Context, db *gorm.DB, fsys fs.FS) (result error) {
+	defer func() { result = SafeError(result) }()
 	sqlDB, err := db.DB()
 	if err != nil {
 		return fmt.Errorf("ambil handle database: %w", err)

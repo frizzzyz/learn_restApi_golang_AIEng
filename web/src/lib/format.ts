@@ -8,6 +8,26 @@ export function formatRupiah(value: number): string {
   return idr.format(value);
 }
 
+/**
+ * Format nominal string dari server tanpa mengubah presisi lewat Number.
+ * Contoh: "100000.50" -> "Rp100.000,50"; "-2500.00" -> "-Rp2.500".
+ */
+export function formatRupiahExact(value: string): string {
+  const trimmed = value.trim();
+  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(trimmed);
+  if (!match) {
+    return value;
+  }
+  const [, sign, integer, rawFraction = ""] = match;
+  const grouped = integer.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  const fraction =
+    rawFraction.length < 2 ? rawFraction.padEnd(2, "0") : rawFraction;
+  const hasFraction = /[1-9]/.test(fraction);
+  const isZero = !/[1-9]/.test(integer) && !hasFraction;
+  const prefix = isZero ? "" : sign;
+  return `${prefix}Rp${grouped}${hasFraction ? `,${fraction}` : ""}`;
+}
+
 export function formatDateTime(value: Date): string {
   return new Intl.DateTimeFormat("id-ID", {
     dateStyle: "medium",

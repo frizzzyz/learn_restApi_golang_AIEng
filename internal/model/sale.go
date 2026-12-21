@@ -15,6 +15,7 @@ const (
 
 type Sale struct {
 	ID            uint64          `gorm:"primaryKey" json:"id"`
+	ShiftID       *uint64         `json:"shift_id"`
 	UserID        uint64          `json:"user_id"`
 	User          *User           `gorm:"foreignKey:UserID" json:"user,omitempty"`
 	InvoiceNumber string          `gorm:"column:invoice_number" json:"invoice_number"`

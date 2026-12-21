@@ -1,5 +1,9 @@
-# Secret
+# Konfigurasi dan kredensial lokal
 .env
+.env.*
+.pgpass
+Caddyfile.local
+/secrets/
 
 # Build dan binary
 /bin/
@@ -24,8 +28,6 @@ Thumbs.db
 
 node_modules/
 dist/
-.env
-.env.*
 
 # Indeks lokal asisten dokumentasi (SQLite + jurnal/WAL/temp)
 pos-docs-assistant/*.db*
@@ -36,8 +38,27 @@ pos-docs-assistant/*.db*
 *.p12
 *.pfx
 id_rsa*
+id_ed25519*
+
+# Data, backup, dan log lokal
+/data/
+/backups/
+/logs/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite*-journal
+*.sqlite*-wal
+*.sqlite*-shm
+*.dump
+*.sql.gz
+*.log
 
 # Python: cache dan hasil pengujian
+.venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -46,6 +67,8 @@ coverage.xml
 htmlcov/
 
 # Artefak lokal asisten (bukan sumber tes)
+/.opencode/
+/graphify-out/
 pos-docs-assistant/private/
 pos-docs-assistant/*.sqlite*
 pos-docs-assistant/*.tmp

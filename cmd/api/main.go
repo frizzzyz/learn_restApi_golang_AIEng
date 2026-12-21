@@ -3,11 +3,12 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -54,18 +55,19 @@ func main() {
 	tokens := security.NewTokenManager(cfg.JWTSecret, cfg.TokenTTL)
 	routes.Register(r, db, tokens)
 
+	// WriteTimeout memberi ruang untuk satu request Gemini (batas 90 detik).
 	srv := &http.Server{
-		Addr:              fmt.Sprintf(":%d", cfg.Port),
+		Addr:              net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Port)),
 		Handler:           r,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      120 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
 
 	go func() {
-		log.Printf("server berjalan di http://127.0.0.1:%d", cfg.Port)
+		log.Printf("server berjalan di http://%s", srv.Addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server berhenti: %v", err)
 		}

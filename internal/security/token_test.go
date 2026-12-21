@@ -39,6 +39,10 @@ func TestTokenIssueAndParse(t *testing.T) {
 	if claims.Issuer != "pos-api" {
 		t.Fatalf("issuer salah: %q", claims.Issuer)
 	}
+	second, _, err := manager.Issue(12, "Sari", "cashier")
+	if err != nil || second == token || claims.ID == "" {
+		t.Fatal("each login needs a distinct session token")
+	}
 }
 
 func TestTokenRejectedWithOtherSecret(t *testing.T) {
@@ -55,7 +59,7 @@ func TestTokenRejectedWithOtherSecret(t *testing.T) {
 }
 
 func TestTokenRejectedWhenExpired(t *testing.T) {
-	manager := security.NewTokenManager("secret-uji-yang-cukup-panjang-123456", -2*time.Minute)
+	manager := security.NewTokenManager("secret-uji-yang-cukup-panjang-123456", -time.Second)
 
 	token, _, err := manager.Issue(1, "Owner", "owner")
 	if err != nil {

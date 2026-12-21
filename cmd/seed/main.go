@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/joho/godotenv"
 	"github.com/shopspring/decimal"
 
 	"pos-api/internal/config"
@@ -26,9 +27,11 @@ func main() {
 		log.Fatalf("konfigurasi tidak valid: %v", err)
 	}
 
-	email := strings.ToLower(strings.TrimSpace(env("SEED_OWNER_EMAIL", "")))
-	password := env("SEED_OWNER_PASSWORD", "")
-	name := strings.TrimSpace(env("SEED_OWNER_NAME", "Owner"))
+	// SEED_OWNER_* dibaca lokal dari .env; konfigurasi API tetap membatasi dotenv.
+	local, _ := godotenv.Read()
+	email := strings.ToLower(strings.TrimSpace(seedEnv(local, "SEED_OWNER_EMAIL", "")))
+	password := seedEnv(local, "SEED_OWNER_PASSWORD", "")
+	name := strings.TrimSpace(seedEnv(local, "SEED_OWNER_NAME", "Owner"))
 	if email == "" || password == "" {
 		log.Fatal("SEED_OWNER_EMAIL dan SEED_OWNER_PASSWORD wajib diisi")
 	}
@@ -51,18 +54,18 @@ func main() {
 
 	users := repository.NewUserRepository(db)
 	if err := seedOwner(ctx, users, name, email, password); err != nil {
-		log.Fatal(err)
+		log.Fatal(database.SafeError(err))
 	}
 
 	categories := repository.NewCategoryRepository(db)
 	products := repository.NewProductRepository(db)
 	if err := seedCatalog(ctx, categories, products); err != nil {
-		log.Fatal(err)
+		log.Fatal(database.SafeError(err))
 	}
 
 	tables := repository.NewTableRepository(db)
 	if err := seedTables(ctx, tables); err != nil {
-		log.Fatal(err)
+		log.Fatal(database.SafeError(err))
 	}
 }
 
@@ -213,6 +216,16 @@ func seedCatalog(
 
 	log.Printf("katalog siap: %d kategori baru, %d produk baru", createdCategories, createdProducts)
 	return nil
+}
+
+func seedEnv(local map[string]string, key, fallback string) string {
+	if value := env(key, ""); value != "" {
+		return value
+	}
+	if value := local[key]; value != "" {
+		return value
+	}
+	return fallback
 }
 
 func env(key, fallback string) string {

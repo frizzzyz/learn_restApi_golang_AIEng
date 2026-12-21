@@ -37,8 +37,6 @@ func abortWithError(c *gin.Context, err error) {
 		return
 	}
 
-	// Detail error hanya masuk log server, client cukup dapat pesan aman.
-	_ = c.Error(err)
-	log.Printf("error internal %s %s: %v", c.Request.Method, c.FullPath(), err)
+	log.Printf("error internal %s %s", c.Request.Method, c.FullPath())
 	response.Fail(c, http.StatusInternalServerError, "terjadi kesalahan pada server")
 }

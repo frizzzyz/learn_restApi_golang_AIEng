@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import { usePos } from "../store/pos";
 import {
+  IconBook,
+  IconClock,
   IconCup,
   IconHome,
   IconLogout,
@@ -9,12 +11,15 @@ import {
   IconTable,
 } from "./icons";
 
-const navItems = [
+const baseNavItems = [
   { to: "/", label: "Beranda", icon: IconHome },
   { to: "/order", label: "Pesanan", icon: IconCup },
   { to: "/table", label: "Meja", icon: IconTable },
+  { to: "/shift", label: "Shift", icon: IconClock },
   { to: "/receipt", label: "Struk", icon: IconReceipt },
 ];
+
+const sopNavItem = { to: "/sop", label: "SOP", icon: IconBook };
 
 const roleLabels: Record<string, string> = {
   owner: "Owner",
@@ -27,7 +32,7 @@ export function TopBar({ page }: { page: string }) {
   const navigate = useNavigate();
 
   function handleLogout() {
-    logout();
+    void logout();
     navigate("/login", { replace: true });
   }
 
@@ -58,6 +63,11 @@ export function TopBar({ page }: { page: string }) {
 }
 
 export function BottomNav() {
+  const { user } = usePos();
+  const canUseSop = user?.role === "owner" || user?.role === "admin";
+  const navItems = canUseSop
+    ? [...baseNavItems.slice(0, 4), sopNavItem, baseNavItems[4]]
+    : baseNavItems;
   return (
     <nav className="dock" aria-label="Navigasi utama">
       {navItems.map((item) => {

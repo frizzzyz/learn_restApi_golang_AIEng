@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"time"
 
@@ -28,8 +29,7 @@ func (h *Health) Check(c *gin.Context) {
 		err = sqlDB.PingContext(ctx)
 	}
 	if err != nil {
-		// Detail error tidak dikirim ke client, cukup dicatat di server.
-		c.Error(err)
+		log.Print("health: database tidak dapat dijangkau")
 		response.Fail(c, http.StatusServiceUnavailable, "database tidak dapat dijangkau")
 		return
 	}

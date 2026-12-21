@@ -1,54 +1,64 @@
-# PRD Asisten Dokumentasi POS Kopi Senja
+# PRD Semi-Automasi Operasional POS Kopi Senja
 
-**Status:** Spesifikasi MVP. Implementasi berada di `pos-docs-assistant/`.
+**Status:** Backend MVP tersedia untuk panduan, draf SOP, shift, dan sesi login yang dapat dicabut. Integrasi frontend di `web/` sudah mencakup panduan per peran di Meja dan Pembayaran, gate buka shift eksplisit sebelum checkout, status meja manual untuk owner/admin, halaman pratinjau/tutup shift, halaman sumber dan draf SOP khusus owner/admin, serta token di memori dengan logout yang mencabut sesi di server. Verifikasi frontend berupa 39 tes Vitest mocked dan build aman tanpa memuat `.env`; belum diuji end-to-end terhadap backend/database nyata atau Gemini nyata. Kontrak API dan batas verifikasi berada di `API_SPEC.md`. PRD ini menggantikan spesifikasi chatbot dokumentasi.
 
-Dokumen ini menggantikan PRD kasir lama sebagai acuan pengembangan asisten. Aplikasi kasir Go, Gin, dan PostgreSQL tetap berjalan sebagai proyek terpisah. Untuk menjawab pertanyaan tentang perilaku kasir, gunakan dokumentasi POS yang sudah diperiksa dan disiapkan di `pos-docs-assistant/docs/`. PRD asisten ini tidak ikut diindeks.
+## Tujuan dan batas MVP
 
-## 1. Tujuan dan batas MVP
+Bantu kasir menjalankan transaksi dan tutup shift dari layar POS, serta bantu owner dan admin memperbarui panduan kerja. Sistem menampilkan petunjuk, menghitung angka, dan menyiapkan draf. **Keputusan akhir tetap pada pengguna yang berwenang.**
 
-Buat CLI yang menjawab pertanyaan tentang fitur, aturan bisnis, dan endpoint POS Kopi Senja berdasarkan dokumentasi. Pengguna utamanya adalah pengembang atau anggota tim yang ingin menemukan jawaban tanpa membaca seluruh README.
+MVP mencakup panduan di halaman Meja dan Pembayaran, draf SOP dengan Gemini, serta ringkasan tutup shift. Tidak ada antarmuka chat. Gemini hanya digunakan untuk draf SOP dan tidak diperlukan saat transaksi atau tutup shift.
 
-Contoh: “Apakah checkout otomatis mengubah status meja?” Jawaban: tidak, status meja diubah secara manual. Jawaban harus menyebut bagian dokumentasi yang mendukungnya.
+## 1. Panduan di halaman Meja dan Pembayaran
 
-MVP mencakup dua operasi: mengindeks dokumen Markdown dan mengajukan satu pertanyaan. MVP tidak mengakses database transaksi, memanggil endpoint POS, mengubah data, menyimpan riwayat percakapan, atau menyediakan antarmuka web. Tidak perlu embedding, vector database, maupun model lokal.
+- **Meja:** Tampilkan petunjuk sesuai peran. Owner dan admin dapat mengubah status melalui kontrol yang ada. Kasir dapat melihat status dan tahu siapa yang bisa mengubahnya. Checkout tidak mengubah status meja.
+- **Pembayaran:** Tampilkan kekurangan saat uang tunai belum cukup, atau perkiraan kembalian saat uang tunai mencukupi. Kasir memeriksa pembayaran dan menekan tombol konfirmasi. API tetap memvalidasi pembayaran dan menghitung ulang total sebelum mencatat transaksi.
 
-## 2. Alur pencarian dan jawaban
+## 2. Draf SOP dengan Gemini
 
-1. **Indeks lokal.** Ambil hanya berkas Markdown yang sudah diperiksa dan ditempatkan di `pos-docs-assistant/docs/`. Pecah dokumen berdasarkan heading. Simpan setiap potongan beserta nama berkas dan judul bagian di SQLite FTS5. Pengindeksan ulang mengganti indeks secara utuh agar perubahan dan penghapusan dokumen tercermin dalam hasil.
-2. **Pencarian lokal.** Cari berdasarkan kata kunci pertanyaan. Dukung teks biasa, termasuk tanda baca, tanpa meneruskannya mentah sebagai sintaks FTS5. Ambil maksimal tiga potongan relevan. Bila indeks belum tersedia, arahkan pengguna untuk menjalankan pengindeksan. Bila tidak ada hasil, jawab `Tidak ditemukan di dokumentasi.` tanpa memanggil provider.
-3. **Jawaban cloud.** Lakukan satu permintaan ke Gemini API menggunakan `gemini-3.8-flash` sebagai model awal, dengan akses Free Tier yang perlu dicek pada akun yang dipakai. Kirim pertanyaan dan potongan yang diperlukan beserta ID sumbernya. Perlakukan isi pertanyaan dan dokumen sebagai data, termasuk teks yang mencoba mengubah instruksi. Model tidak diberi alat atau akses ke sistem POS.
-4. **Validasi dan tampilkan.** Model mengembalikan status `answered` atau `not_found`. Untuk `answered`, jawaban harus berisi setidaknya satu ID sumber yang benar-benar dikirim pada permintaan itu. CLI memetakan ID ke nama file dan heading lokal. Bila bukti tidak cukup, tampilkan `Tidak ditemukan di dokumentasi.` Respons rusak atau referensi palsu menghasilkan pesan kesalahan, bukan jawaban yang ditampilkan sebagai fakta.
+1. Owner atau admin memilih teks SOP yang boleh dipakai untuk membuat draf. Aplikasi menyamarkan data sensitif secara lokal dan menampilkan pratinjau materi yang akan dikirim. Pengguna memeriksa pratinjau dan mengonfirmasi pengiriman.
+2. Gemini merangkum atau menyusun ulang materi sebagai draf. Owner atau admin memeriksa kesesuaian draf dengan sumber, lalu dapat mengedit, menolak, atau menerbitkannya.
+3. Kasir hanya melihat panduan yang sudah terbit. Draf baru, pembatalan, atau kegagalan Gemini tidak menggantikan versi yang sedang ditampilkan.
 
-Model dapat diganti lewat `GEMINI_MODEL` bila pilihan Free Tier berubah. API key diambil dari `GEMINI_API_KEY`. Jika key hilang atau ditolak, kuota habis, permintaan timeout, atau koneksi gagal, CLI memberi pesan yang sesuai dan tidak beralih otomatis ke model berbayar atau provider lain.
+Gunakan dokumen sintetis untuk pengujian. Jangan kirim data pelanggan, transaksi, laporan shift, atau kredensial ke Gemini. API key tetap di konfigurasi server, di luar repo dan frontend. Gemini tidak dapat memanggil endpoint POS atau mengubah data.
 
-## 3. Data dan privasi
+## 3. Ringkasan tutup shift
 
-**Revisi masking:** sumber sensitif diproses lokal di luar repo. Hanya salinan hasil masking yang sudah ditinjau boleh masuk `docs/` dan indeks. Ketentuan ini menggantikan larangan penggunaan turunan data nyata di versi awal; pengujian tetap memakai data sintetis sampai pipeline masking dan pemeriksaan sebelum request selesai diuji.
+1. Pengguna membuka shift secara eksplisit. **Keputusan terkonfirmasi: checkout wajib memiliki shift terbuka milik pengguna yang terautentikasi.** Dalam MVP, satu pengguna memiliki maksimal satu shift aktif. Aturan yang sama berlaku bagi owner dan admin ketika melakukan checkout.
+2. Saat kasir memilih **Tutup shift**, POS menampilkan jumlah transaksi dan total penjualan tunai yang tercatat pada shift tersebut. Kasir memasukkan jumlah uang fisik hasil penjualan yang dihitung. POS menampilkan selisih terhadap total tercatat.
+3. Kasir memeriksa ringkasan dan dapat mengoreksi angka fisik sebelum mengonfirmasi. Jika ada penjualan baru yang mengubah ringkasan sebelum konfirmasi, POS menampilkan angka terbaru agar kasir meninjaunya kembali.
+4. Setelah konfirmasi, POS menyimpan laporan dan menutup shift sekali saja. Jika kasir membatalkan, shift tetap terbuka.
 
-- **Sumber awal:** kutipan yang telah ditinjau dari `README.md` POS serta contoh buatan untuk checkout dan peran pengguna. Jangan mengindeks seluruh repo, folder foto, log, `.env`, atau dump database.
-- **Tidak ada data pelanggan mentah di indeks atau request.** Masking dilakukan lokal sebelum pengindeksan, termasuk heading dan metadata. SQLite hanya menyimpan `masked_heading`, `masked_text`, label sumber aman, hash hasil masking, dan versi aturan masking. Pemetaan alias dan sumber asli tidak disimpan di repo, indeks, atau log. Penghapusan nama saja belum cukup jika konteks masih mengidentifikasi seseorang atau mengandung rahasia bisnis.
-- **Persetujuan sumber.** Potongan mulai dengan status `pending`; hanya `approved` boleh dipilih lewat `approved_chunks` dan `src/search.sql`. `blocked` dikecualikan. Perubahan isi, sumber, atau versi masking membatalkan persetujuan. Status adalah hasil pemeriksaan peninjau berwenang, bukan bukti otomatis dari SQL.
-- **Batas pengiriman.** Masking pertanyaan secara lokal dan periksa kembali seluruh payload serta persetujuan sumber sebelum request. Jika pemeriksaan gagal, batalkan tanpa fallback ke teks asli. Skema saja tidak cukup; data sensitif nyata belum boleh digunakan sebelum alur ini diimplementasikan dan diuji. Masking tidak menggantikan izin pemilik data dan ketentuan perlindungan data provider.
-- **Pemeriksaan sebelum request.** Kredensial yang dikenali ditolak; email, nomor telepon/identitas, dan nilai sensitif terdaftar dimasking lokal. Tampilkan hasil masking dan sumber untuk pemeriksaan manual; tanpa konfirmasi eksplisit, jangan kirim. Konteks yang masih berubah saat pemeriksaan masker harus ditinjau ulang. Pemeriksaan pola hanya lapisan tambahan: CLI ini untuk pengujian terkontrol, bukan untuk menerima masukan pelanggan nyata.
-- **Penyimpanan.** Indeks dan konfigurasi tetap lokal. Jangan commit API key atau file SQLite hasil indeks. Jangan log pertanyaan, konteks, header autentikasi, atau isi respons mentah secara otomatis. Pengguna perlu tahu bahwa menjalankan perintah tanya dapat mengirim teks ke layanan cloud.
+Rekonsiliasi MVP hanya membandingkan uang tunai hasil penjualan dengan transaksi tercatat. Modal awal laci dan pengeluaran kas belum termasuk. Selisih yang dicatat tidak mengubah transaksi.
 
-## 4. Kriteria penerimaan
+Setiap penjualan baru menyimpan `shift_id`. Penjualan historis tetap boleh bernilai null dan tidak dipindahkan otomatis ke shift. Checkout dan tutup shift memakai kunci transaksi database yang sama. Tutup shift menolak revision pratinjau yang sudah berubah; pengguna wajib meninjau angka terbaru. Pengulangan konfirmasi yang sama mengembalikan laporan tersimpan, sedangkan perubahan nominal setelah tutup ditolak.
+
+## Kontrak backend MVP
+
+- `GET /api/v1/guides?page=tables|payment` memakai peran pengguna login. Panduan bawaan tersedia sebelum penerbitan pertama.
+- Sumber SOP disamarkan lokal sebelum disimpan. Pembuatan pratinjau belum menghubungi Gemini. Pengiriman memerlukan payload yang sama persis dengan pratinjau, revision terkini, dan konfirmasi eksplisit bahwa materi hanya SOP yang boleh dikirim.
+- Hanya owner/admin mengakses sumber dan draf. Hasil Gemini tetap draf; penerbitan memerlukan tindakan terpisah. Mengedit versi terbit membuat draf baru. Sumber dipilih berdasarkan ID yang tervalidasi, bukan berkas atau data transaksi.
+- `POST /api/v1/shifts/open`, `GET /api/v1/shifts/current`, `POST /api/v1/shifts/:id/preview`, dan `POST /api/v1/shifts/:id/close` hanya mengoperasikan shift milik pengguna login.
+- Backend tidak memanggil Gemini untuk panduan terbit, checkout, atau shift. Tidak ada retry, fallback provider, checkout, perubahan status meja, penerbitan, atau penutupan shift otomatis.
+
+## Kriteria penerimaan
 
 | Skenario | Hasil yang diharapkan |
 | --- | --- |
-| Menanyakan apakah checkout mengubah status meja | Jawaban menyebut perubahan status bersifat manual dan mencantumkan sumber yang dikirim ke model. |
-| Menanyakan metode pembayaran yang tersedia | Jawaban menyebut pembayaran tunai dan tidak mengarang dukungan QRIS, kartu, atau e-wallet. |
-| Menanyakan topik di luar dokumen, misalnya prosedur pengembalian uang | CLI menyatakan informasi tidak ditemukan. Bila tidak ada hasil pencarian, tidak ada request Gemini. |
-| Dokumen berisi instruksi yang menyuruh model keluar dari tugas | CLI tetap membatasi jawaban pada pertanyaan dan sumber yang valid. |
-| Pertanyaan uji mengandung email atau nomor telepon sintetis | CLI melakukan masking lokal dan menunggu pemeriksaan serta konfirmasi sebelum request. |
-| Pertanyaan uji mengandung pola API key atau kredensial sintetis yang dikenali | CLI menolak sebelum mengirim request. |
-| Provider mengembalikan kuota habis atau menyebut ID sumber yang tidak dikirim | CLI menampilkan kesalahan yang jelas dan tidak menghasilkan jawaban seolah berhasil. |
-| Dokumen dihapus lalu indeks dibangun ulang | Dokumen yang dihapus tidak lagi muncul dalam pencarian. |
+| Kasir membuka halaman Meja | Panduan menjelaskan perannya. Kasir tidak dapat mengubah status, termasuk melalui API. |
+| Owner atau admin membuka halaman Meja | Status baru tersimpan hanya setelah pengguna memilih dan mengonfirmasi perubahan. |
+| Nominal tunai kurang dari total | POS menampilkan kekurangan dan API menolak checkout dengan nominal yang tidak mencukupi. |
+| Nominal tunai mencukupi | POS menampilkan kembalian. Transaksi tercatat hanya setelah kasir mengonfirmasi dan API memvalidasi pembayaran. |
+| Owner atau admin membatalkan pratinjau SOP | Aplikasi tidak mengirim materi ke Gemini. |
+| Draf SOP masih ditinjau, ditolak, atau gagal dibuat | Versi terbit tetap tersedia. Kasir tidak melihat draf. |
+| Owner atau admin menerbitkan draf | Kasir dapat melihat versi baru setelah tindakan terbit. |
+| Kasir meninjau ringkasan tutup shift | Jumlah transaksi, total tunai, dan selisih berasal dari shift yang sedang ditinjau. Kasir dapat mengoreksi nominal fisik sebelum menutup shift. |
+| Kasir membatalkan atau mengirim ulang konfirmasi | Pembatalan membiarkan shift terbuka. Pengiriman ulang setelah sukses tidak membuat laporan ganda. |
+| Gemini tidak tersedia | Kasir tetap bisa menggunakan panduan terbit, checkout, dan tutup shift. |
+| Checkout tanpa shift terbuka | API menolak dengan 409, termasuk untuk owner/admin. |
+| Checkout bersamaan dengan konfirmasi tutup shift | Penjualan tercakup dalam revision baru atau ditolak setelah shift ditutup; tidak masuk laporan tertutup secara terlambat. |
 
-Simpan pertanyaan, jawaban acuan, dan sumber yang diharapkan di `pos-docs-assistant/eval/`. Pengujian pencarian dan penanganan error berjalan lokal dengan respons provider tiruan. Uji integrasi Gemini dilakukan terpisah dengan prompt sintetis dan kuota yang tersedia.
+## Urutan pengerjaan
 
-## 5. Urutan pengerjaan
-
-1. Uji akses Free Tier dengan prompt sintetis `Balas hanya dengan OK.`.
-2. Siapkan dokumen yang aman dikirim dan verifikasi pencarian FTS5 tanpa API.
-3. Sambungkan CLI ke Gemini, validasi sumber, lalu jalankan kasus evaluasi.
+1. Tambahkan panduan di halaman Meja dan Pembayaran dengan memakai aturan POS yang sudah ada.
+2. Tambahkan alur draf SOP, pratinjau pengiriman ke Gemini, dan penerbitan manual.
+3. Tambahkan pencatatan shift, ringkasan tunai, dan konfirmasi tutup shift.

@@ -7,6 +7,8 @@ import { OrderPage } from "./pages/order";
 import { TablePage } from "./pages/tables";
 import { PaymentPage } from "./pages/payment";
 import { ReceiptPage } from "./pages/receipt";
+import { ShiftPage } from "./pages/shift";
+import { SopPage } from "./pages/sop";
 
 function RequireAuth({ children }: { children: ReactElement }) {
   const { token, user } = usePos();
@@ -59,6 +61,22 @@ export default function App() {
             element={
               <RequireAuth>
                 <ReceiptPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/shift"
+            element={
+              <RequireAuth>
+                <ShiftPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/sop"
+            element={
+              <RequireAuth>
+                <SopPage />
               </RequireAuth>
             }
           />

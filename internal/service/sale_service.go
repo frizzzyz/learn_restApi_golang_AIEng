@@ -351,10 +351,10 @@ func parseCheckoutAmount(amount *dto.Money) (decimal.Decimal, error) {
 		return decimal.Zero, validationField("paid_amount", "uang diterima harus berupa angka")
 	}
 
-	value := amount.Decimal().Round(2)
-	if value.IsNegative() {
+	if amount.IsNegative() {
 		return decimal.Zero, validationField("paid_amount", "uang diterima tidak boleh negatif")
 	}
+	value := amount.Decimal().Round(2)
 	if !value.LessThan(decimal.NewFromInt(maxPrice)) {
 		return decimal.Zero, validationField("paid_amount", "uang diterima terlalu besar")
 	}

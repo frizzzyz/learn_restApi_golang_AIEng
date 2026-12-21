@@ -14,6 +14,7 @@ import (
 )
 
 type fakeUserRepo struct {
+	sessionHash    string
 	create         func(*model.User) error
 	updateStatus   func(*model.User) error
 	findByEmail    func(string) (*model.User, error)
@@ -21,6 +22,18 @@ type fakeUserRepo struct {
 	findRoleByName func(string) (*model.Role, error)
 	list           func(repository.UserFilter) ([]model.User, int64, error)
 	countOwners    func(uint64) (int64, error)
+}
+
+func (f *fakeUserRepo) CreateSession(_ context.Context, _ *model.User, hash string, _ time.Time) error {
+	f.sessionHash = hash
+	return nil
+}
+func (f *fakeUserRepo) ValidSession(_ context.Context, _ uint64, hash string) (bool, error) {
+	return hash == f.sessionHash && hash != "", nil
+}
+func (f *fakeUserRepo) RevokeSession(_ context.Context, _ uint64, _ string) error {
+	f.sessionHash = ""
+	return nil
 }
 
 func (f *fakeUserRepo) Create(_ context.Context, u *model.User) error {
@@ -126,6 +139,15 @@ func TestLoginSucceedsWithCaseInsensitiveEmail(t *testing.T) {
 	}
 	if claims.Role != model.RoleCashier {
 		t.Fatalf("role di token salah: %q", claims.Role)
+	}
+	if repo.sessionHash == result.Token || repo.sessionHash != security.TokenHash(result.Token) {
+		t.Fatal("session must store the token digest only")
+	}
+	if err := svc.Logout(context.Background(), user.ID, repo.sessionHash); err != nil {
+		t.Fatal(err)
+	}
+	if valid, _ := repo.ValidSession(context.Background(), user.ID, security.TokenHash(result.Token)); valid {
+		t.Fatal("logged-out session remained valid")
 	}
 }
 

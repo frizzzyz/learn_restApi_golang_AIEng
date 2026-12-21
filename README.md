@@ -17,8 +17,8 @@ Panduan instalasi lengkap dari nol (POS + konfigurasi AI): [`PANDUAN_INSTALASI.m
 - Migrasi SQL yang di-embed ke binary dan dijalankan berurutan lewat `cmd/migrate`.
 - CRUD kategori dan produk dengan validasi, pagination, pencarian, dan filter.
 - Uang disimpan sebagai `NUMERIC(12,2)` dan dikirim sebagai string, bukan float.
-- Login email + password (Argon2id), token JWT, dan role `owner`, `admin`, `cashier`.
-- Middleware auth memuat ulang pengguna dari database, jadi akun nonaktif langsung kehilangan akses.
+- Login email + password (Argon2id), token JWT dengan sesi yang tersimpan sebagai digest di tabel `sessions`, dan role `owner`, `admin`, `cashier`.
+- Middleware auth memuat ulang pengguna dari database dan memeriksa sesi aktif, jadi akun nonaktif, sesi yang di-logout, atau password yang di-reset langsung kehilangan akses.
 - Checkout tunai menyimpan header, item, pembayaran, dan audit log dalam satu transaksi database.
 - Riwayat transaksi tidak punya endpoint hapus; nomor invoice memakai sequence agar unik saat checkout bersamaan.
 - Ringkasan dashboard menghitung penjualan sungguhan per hari, produk terlaris, dan transaksi terbaru.
@@ -27,7 +27,7 @@ Panduan instalasi lengkap dari nol (POS + konfigurasi AI): [`PANDUAN_INSTALASI.m
 - `docker-compose.yml` untuk PostgreSQL 18.
 - Graceful shutdown.
 - Frontend kasir React + Vite di `web/`: login ke API, katalog dari database, meja dari database, keranjang, pembayaran tunai, struk, dan riwayat dengan log.
-- Lapisan keamanan API: security header, batas body, rate limit login dan API, timeout HTTP server, serta rate limit memakai IP koneksi langsung.
+- Lapisan keamanan API: security header, batas body, rate dan concurrency limit login/SOP/health, validasi nominal ketat, sanitasi log database, timeout HTTP server, serta rate limit memakai IP koneksi langsung.
 - Asisten dokumentasi AI di `pos-docs-assistant/`: indeks lokal SQLite FTS5 (skema v2), masking lokal, alur review `pending`/`approved`/`blocked`, dan klien Gemini tanpa retry/fallback otomatis.
 - CLI asisten: `index` (bangun indeks), `review` (setujui/blokir potongan), `ask` (pratinjau lokal, kirim hanya dengan `--send` dan konfirmasi `KIRIM`), serta `smoke` (tes koneksi dengan prompt sintetis).
 - Hanya potongan `approved` yang boleh dikirim ke Gemini. Masking lokal mengganti email, angka minimal 7 digit, dan nilai `redact` dengan `[DISAMARKAN]`; pola kredensial yang dikenali ditolak.
@@ -103,6 +103,10 @@ Panduan langkah demi langkah lengkap ada di [`PANDUAN_INSTALASI.md`](PANDUAN_INS
    go run ./cmd/migrate
    ```
 
+   Migrasi `0006_sessions.sql` menambah tabel `sessions`. Setelah backend baru
+   berjalan, token lama yang belum punya baris sesi ditolak sehingga semua
+   pengguna perlu login ulang sekali.
+
 4. Buat akun owner pertama. Isi `SEED_OWNER_EMAIL` dan `SEED_OWNER_PASSWORD` di
    `.env` (minimal 8 karakter), lalu:
 
@@ -111,8 +115,8 @@ Panduan langkah demi langkah lengkap ada di [`PANDUAN_INSTALASI.md`](PANDUAN_INS
    ```
 
    Perintah ini aman diulang. Kalau email sudah terdaftar, data lain dilewati;
-   password owner diselaraskan dengan `SEED_OWNER_PASSWORD` bila berbeda.
-   Langkah ini satu-satunya cara memulihkan akun owner, karena tidak ada
+   password owner diselaraskan dengan `SEED_OWNER_PASSWORD` bila berbeda dan
+   seluruh sesi login owner tersebut dicabut. Langkah ini satu-satunya cara memulihkan akun owner, karena tidak ada
    endpoint ganti password. Seed juga mengisi kategori, 12 produk contoh, dan
    12 meja bila datanya belum ada. Status meja tidak diubah setelah dibuat.
 
@@ -145,6 +149,7 @@ Semua endpoint di bawah `/api/v1`, kecuali `/health`.
 | Method | Endpoint                | Akses              |
 | ------ | ----------------------- | ------------------ |
 | POST   | `/auth/login`           | Public             |
+| POST   | `/auth/logout`          | Authenticated      |
 | GET    | `/users`                | Owner              |
 | POST   | `/users`                | Owner              |
 | PATCH  | `/users/:id/status`     | Owner              |
@@ -160,10 +165,26 @@ Semua endpoint di bawah `/api/v1`, kecuali `/health`.
 | DELETE | `/products/:id`         | Owner/Admin        |
 | GET    | `/tables`               | Authenticated      |
 | PATCH  | `/tables/:id/status`    | Owner/Admin        |
+| GET    | `/guides`               | Authenticated      |
 | POST   | `/sales`                | Authenticated      |
 | GET    | `/sales`                | Authenticated      |
 | GET    | `/sales/:id`            | Authenticated      |
 | GET    | `/reports/summary`      | Authenticated      |
+| POST   | `/shifts/open`          | Authenticated      |
+| GET    | `/shifts/current`       | Authenticated      |
+| POST   | `/shifts/:id/preview`   | Authenticated      |
+| POST   | `/shifts/:id/close`     | Authenticated      |
+| POST   | `/sop/sources`          | Owner/Admin        |
+| GET    | `/sop/sources`          | Owner/Admin        |
+| POST   | `/sop/drafts`           | Owner/Admin        |
+| GET    | `/sop/drafts`           | Owner/Admin        |
+| GET    | `/sop/drafts/:id`       | Owner/Admin        |
+| POST   | `/sop/drafts/:id/generate` | Owner/Admin     |
+| PUT    | `/sop/drafts/:id`       | Owner/Admin        |
+| POST   | `/sop/drafts/:id/reject` | Owner/Admin       |
+| POST   | `/sop/drafts/:id/publish` | Owner/Admin      |
+
+Kontrak rinci panduan, shift, SOP, dan logout ada di `API_SPEC.md`. Endpoint shift hanya dapat mengakses shift milik akun login.
 
 Catatan perilaku:
 
@@ -241,29 +262,54 @@ npm install
 npm run dev
 ```
 
-Buka `http://localhost:5173`. Enam layar: masuk, beranda, pesanan, meja,
-pembayaran, struk. Alurnya bisa diklik penuh: masuk dengan akun kasir, pilih
-produk, pilih meja, bayar tunai, lalu struk dan riwayat muncul.
+Buka `http://localhost:5173`. Layar: masuk, beranda, pesanan, meja,
+pembayaran, shift, struk, dan SOP (khusus owner/admin). Alurnya bisa diklik
+penuh: masuk, buka shift, pilih produk, pilih meja, bayar tunai, lihat struk;
+owner/admin juga dapat mengubah status meja dengan konfirmasi, menutup shift
+dengan pratinjau, dan mengelola draf SOP. Detail frontend ada di `web/README.md`.
 
 Catatan isinya:
 
-- Login memakai `POST /auth/login`. Token disimpan di `localStorage` dan
-  dikirim sebagai `Authorization: Bearer` pada setiap request.
+- Login memakai `POST /auth/login`. Token hanya disimpan di memori React dan
+  dikirim sebagai `Authorization: Bearer` pada setiap request. Memuat ulang
+  halaman berarti harus login lagi. Logout memanggil `POST /auth/logout` untuk
+  mencabut sesi di server; sisa sesi lama di `localStorage` dibersihkan dan
+  tidak pernah dibaca kembali.
 - Produk dan kategori diambil dari database. Kalau katalog gagal dimuat,
   halaman pesanan menampilkan pesan dan tombol coba lagi.
-- Pembayaran memanggil `POST /sales`. Server menghitung ulang total, jadi angka
-  di keranjang hanya untuk tampilan. Setelah sukses, keranjang dikosongkan.
+- Pembayaran memanggil `POST /sales` dan mensyaratkan shift terbuka milik akun
+  login untuk semua peran. Server menghitung ulang total, jadi angka di
+  keranjang hanya untuk tampilan. Pengguna melihat kekurangan/kembalian dan
+  mencentang konfirmasi manual sebelum membayar. Setelah sukses, keranjang
+  dikosongkan dan checkout tidak mengubah status meja.
 - Halaman struk menampilkan struk terakhir dan riwayat 10 transaksi terbaru.
   Klik satu baris untuk melihat item dan log transaksi.
-- Daftar meja diambil dari `GET /tables`. Owner dan admin bisa mengubah status
-  tiap meja langsung dari kartu meja; kasir hanya melihat statusnya.
+- Daftar meja diambil dari `GET /tables`. Owner dan admin memilih status baru
+  lalu mengonfirmasinya sebelum disimpan; kasir hanya melihat statusnya.
+- Halaman Shift menangani buka shift eksplisit, pratinjau uang fisik, koreksi
+  nominal, tutup shift dengan konfirmasi, konflik revision 409, dan respons
+  hilang tanpa retry otomatis. Halaman SOP hanya untuk owner/admin.
 - Keranjang disimpan di memori React, bukan `localStorage`. Menekan F5
   mengosongkan keranjang.
 - Pajak, diskon, dan metode selain tunai sengaja tidak ada, sesuai batas MVP
   POS.
-- `npm run build` menghasilkan `web/dist`. Untuk produksi, file itu bisa
-  disajikan Gin atau reverse proxy. Di dev, `/api` diteruskan ke
-  `127.0.0.1:8080` lewat `vite.config.ts`.
+- `npm run build` menjalankan `tsc --noEmit` lalu `scripts/build-safe.mjs`
+  (build Vite programatik tanpa memuat `.env`) dan menghasilkan `web/dist`.
+  Di dev, `/api` diteruskan ke `127.0.0.1:8080` lewat `vite.config.ts`.
+
+### Akses HTTPS
+
+API Go hanya mendengarkan di `127.0.0.1`. Untuk menyajikan build melalui
+HTTPS, jalankan `caddy run --config Caddyfile` dari root repo di mesin yang
+sama dengan API. Buka `https://localhost`. Caddy menyajikan `web/dist` dengan
+CSP dan meneruskan `/api` serta `/health` ke port `8080`. Jika port API
+diubah, sesuaikan target proxy.
+
+Untuk akses LAN, ganti `localhost` di `Caddyfile` dengan nama host yang
+bisa dijangkau klien dan gunakan sertifikat yang dipercaya di perangkat
+kasir. Pertahankan API di loopback. Caddy dan Vite memakai satu koneksi
+lokal ke API, sehingga batas per IP berlaku bersama bagi klien di balik
+proxy.
 
 ## Asisten Dokumentasi POS (AI)
 
@@ -329,19 +375,20 @@ Aturan yang dipegang sejak awal:
 2. Service tidak menerima `*gin.Context`, jadi bisa dites tanpa HTTP.
 3. Repository yang tahu query, bukan handler.
 4. Response ke client lewat `internal/response`, supaya bentuknya konsisten.
-5. Detail error database dicatat di server, tidak dikirim ke client.
+5. Error database dicatat secara umum di server tanpa parameter query, nama pengguna, atau isi data; detail error driver tidak dikirim ke client.
 6. Batas ukuran body dipasang di grup `/api/v1`, sebelum handler membaca isinya.
 
 ## Keamanan
 
 - Password disimpan sebagai Argon2id dengan salt acak. Login memakai pesan yang sama untuk email tidak terdaftar dan password salah.
-- Token JWT HS256 memeriksa algoritma, issuer, waktu terbit, dan waktu kedaluwarsa. Pengguna dimuat ulang dari database pada setiap request, jadi akun nonaktif langsung ditolak.
-- Login dibatasi 10 percobaan per menit per IP; seluruh `/api/v1` dibatasi 240 request per menit per IP. Kelebihan mengembalikan `429` dan header `Retry-After`.
+- Token JWT HS256 memeriksa algoritma, issuer, waktu terbit, dan waktu kedaluwarsa. Masa berlaku default 120 menit dan dapat diatur lewat `JWT_TTL_MINUTES`. Setiap request juga memeriksa baris sesi aktif dan memuat ulang pengguna dari database, jadi akun nonaktif, sesi yang di-logout, atau password yang di-reset langsung ditolak. Tabel `sessions` hanya menyimpan digest SHA-256 token dan dibersihkan saat logout, reset password, atau login berikutnya.
+- Rate limit disimpan di memori per proses: login 10 percobaan per menit per IP, 60 per menit global, maksimal 2 login bersamaan, dan maksimal 5 kali kredensial salah (email/password) per akun (dikunci berdasarkan digest email) per 30 menit; error server atau penolakan non-kredensial tidak mengurangi jatah, dan login berhasil mengatur ulang hitungan akun. Generate SOP dibatasi 1 proses aktif per pengguna, 5 request per menit per pengguna, 20 per menit global, dan maksimal 2 bersamaan. `/health` 120 per menit global dan maksimal 2 bersamaan; seluruh `/api/v1` 240 request per menit per IP. Kelebihan mengembalikan `429` dan header `Retry-After`.
+- Nominal uang hanya menerima format desimal terbatas tanpa notasi eksponen; validasi dilakukan sebelum pembulatan. Log query GORM dimatikan dan error driver database disanitasi sebelum dicatat.
 - Respons API memakai `Content-Security-Policy: default-src 'none'`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, dan `Cache-Control: no-store`. HSTS hanya aktif saat `APP_ENV=production`.
 - Body request dibatasi 1 MB; server memakai `ReadHeaderTimeout`, `ReadTimeout`, `WriteTimeout`, `IdleTimeout`, dan `MaxHeaderBytes`.
-- Tidak ada CORS terbuka. Frontend memakai origin yang sama atau proxy Vite.
-- API hanya memercayai alamat koneksi langsung (`SetTrustedProxies(nil)`), supaya `X-Forwarded-For` tidak bisa dipalsukan untuk melewati rate limit. Kalau API diletakkan di balik reverse proxy, daftarkan alamat proxy itu di `cmd/api/main.go`; tanpa itu semua klien terlihat memakai IP proxy yang sama.
-- Token frontend disimpan di `localStorage`. Ini membuat token terbaca oleh JavaScript jika ada XSS. Untuk produksi, sajikan frontend dengan CSP ketat dan pertimbangkan cookie `HttpOnly` beserta proteksi CSRF sebagai langkah berikutnya.
+- Tidak ada CORS terbuka. Frontend memakai origin yang sama atau proxy Vite/Caddy.
+- API hanya mendengarkan di `127.0.0.1`. Rate limit memakai alamat koneksi langsung; header `X-Forwarded-For` dari klien tidak dipercaya. Untuk akses lewat jaringan, gunakan `Caddyfile` atau reverse proxy TLS lain.
+- Token frontend disimpan di memori, bukan `localStorage`. Jika ada XSS selama halaman terbuka, token tetap bisa dibaca skrip; karena itu build produksi disajikan Caddy dengan CSP ketat. Cookie `HttpOnly` beserta proteksi CSRF dapat dipertimbangkan sebagai langkah berikutnya.
 
 ## Pengujian
 
@@ -352,7 +399,11 @@ go test ./...
 python -B -W error::ResourceWarning -m unittest discover -s pos-docs-assistant/eval -p "test_*.py"
 ```
 
-Tes Python berjumlah 48 dan memakai data sintetis serta provider tiruan, tidak menghubungi Gemini. Build frontend diuji dengan `cd web` lalu `npm run build`.
+Tes Python berjumlah 48 dan memakai data sintetis serta provider tiruan, tidak menghubungi Gemini. Tes frontend (`cd web` lalu `npm test`) berjumlah 39 dan memakai `fetch` tiruan. Build frontend diuji dengan `cd web` lalu `npm run build` (build aman tanpa memuat `.env`). Uji integrasi PostgreSQL memakai container sementara:
+
+```powershell
+go test -tags=integration ./internal/repository -run TestOperationsPostgres -v -count=1
+```
 
 ## Catatan Windows
 

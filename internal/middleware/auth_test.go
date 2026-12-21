@@ -11,17 +11,31 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"pos-api/internal/apperr"
+	"pos-api/internal/handler"
 	"pos-api/internal/middleware"
 	"pos-api/internal/model"
 	"pos-api/internal/repository"
 	"pos-api/internal/security"
+	"pos-api/internal/service"
 )
 
 const testSecret = "secret-uji-middleware-yang-panjang-123456"
 
 type fakeUserRepo struct {
-	user *model.User
-	err  error
+	invalidSession bool
+	user           *model.User
+	err            error
+}
+
+func (f *fakeUserRepo) CreateSession(context.Context, *model.User, string, time.Time) error {
+	return nil
+}
+func (f *fakeUserRepo) ValidSession(context.Context, uint64, string) (bool, error) {
+	return !f.invalidSession, nil
+}
+func (f *fakeUserRepo) RevokeSession(context.Context, uint64, string) error {
+	f.invalidSession = true
+	return nil
 }
 
 func (f *fakeUserRepo) Create(context.Context, *model.User) error { return nil }
@@ -139,6 +153,45 @@ func TestAuthAcceptsValidToken(t *testing.T) {
 	}
 	if body.Role != model.RoleCashier {
 		t.Fatalf("role dari database harus dipakai, dapat %q", body.Role)
+	}
+}
+
+func TestAuthRejectsRevokedOrMissingSession(t *testing.T) {
+	manager := security.NewTokenManager(testSecret, time.Hour)
+	repo := &fakeUserRepo{user: activeUser(model.RoleCashier), invalidSession: true}
+	rec := request(newRouter(manager, repo), http.MethodGet, "/read", signedToken(t, manager, model.RoleCashier))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rec.Code)
+	}
+}
+
+func TestAuthRejectsExpiredToken(t *testing.T) {
+	manager := security.NewTokenManager(testSecret, -time.Minute)
+	repo := &fakeUserRepo{user: activeUser(model.RoleCashier)}
+	rec := request(newRouter(manager, repo), http.MethodGet, "/read", signedToken(t, manager, model.RoleCashier))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for expired token, got %d", rec.Code)
+	}
+}
+
+func TestLogoutRevokesAuthenticatedSession(t *testing.T) {
+	manager := security.NewTokenManager(testSecret, time.Hour)
+	repo := &fakeUserRepo{user: activeUser(model.RoleCashier)}
+	router := newRouter(manager, repo)
+	auth := handler.NewAuth(service.NewAuthService(repo, manager), middleware.NewRateLimiter(10, time.Minute))
+	router.POST("/logout", middleware.Auth(manager, repo), auth.Logout)
+	token := signedToken(t, manager, model.RoleCashier)
+	rec := request(router, http.MethodPost, "/logout", token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("logout failed: %d", rec.Code)
+	}
+	rec = request(router, http.MethodGet, "/read", token)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked session was accepted: %d", rec.Code)
+	}
+	rec = request(router, http.MethodPost, "/logout", token)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("invalid session logout should return 401: %d", rec.Code)
 	}
 }
 

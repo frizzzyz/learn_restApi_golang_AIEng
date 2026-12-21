@@ -1,0 +1,18 @@
+localhost {
+	@api path /api /api/* /health
+	handle @api {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	handle {
+		root * web/dist
+		header {
+			Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+			X-Content-Type-Options nosniff
+			X-Frame-Options DENY
+			Referrer-Policy no-referrer
+		}
+		try_files {path} /index.html
+		file_server
+	}
+}

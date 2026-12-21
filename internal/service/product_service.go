@@ -205,13 +205,13 @@ func parsePrice(price *dto.Money) (decimal.Decimal, error) {
 		)
 	}
 
-	amount := price.Decimal().Round(2)
-	if amount.IsNegative() {
+	if price.IsNegative() {
 		return decimal.Zero, apperr.Validation(
 			"validasi gagal",
 			apperr.Field{Field: "price", Message: "harga tidak boleh negatif"},
 		)
 	}
+	amount := price.Decimal().Round(2)
 	if !amount.LessThan(decimal.NewFromInt(maxPrice)) {
 		return decimal.Zero, apperr.Validation(
 			"validasi gagal",

@@ -124,6 +124,24 @@ export function IconWallet({ size = 20, className }: IconProps) {
   );
 }
 
+export function IconClock({ size = 20, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </svg>
+  );
+}
+
+export function IconBook({ size = 20, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M5 4h9a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3Z" />
+      <path d="M5 17a3 3 0 0 1 3-3h9M9 8h5M9 11h4" />
+    </svg>
+  );
+}
+
 export function IconChart({ size = 20, className }: IconProps) {
   return (
     <svg {...base(size, className)}>

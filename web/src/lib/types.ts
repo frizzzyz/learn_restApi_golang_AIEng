@@ -5,6 +5,8 @@ export type AuthUser = {
   role: string;
 };
 
+export type StaffRole = "owner" | "admin" | "cashier";
+
 export type CategoryRef = {
   id: number;
   name: string;
@@ -38,6 +40,7 @@ export type SalePayment = {
 
 export type Sale = {
   id: number;
+  shift_id: number | null;
   invoice_number: string;
   cashier: { id: number; name: string };
   table_label: string;
@@ -87,4 +90,62 @@ export type Summary = {
   popular: { product_id: number; name: string; quantity: number }[];
   recent: Sale[];
   active_products: number;
+};
+
+export type GuidePage = "tables" | "payment";
+
+export type Guide = {
+  page: GuidePage;
+  role: StaffRole;
+  body: string;
+  version: number;
+  draft_id: number | null;
+};
+
+export type SOPSource = {
+  id: number;
+  text: string;
+  created_by: number;
+  created_at: string;
+};
+
+export type SOPCreateSourceResult = {
+  source: SOPSource;
+  masking_version: string;
+};
+
+export type SOPDraftStatus =
+  | "preview"
+  | "generating"
+  | "review"
+  | "failed"
+  | "rejected"
+  | "published";
+
+export type SOPDraft = {
+  id: number;
+  page: GuidePage;
+  role: StaffRole;
+  source_ids: number[];
+  payload: string;
+  body: string;
+  status: SOPDraftStatus;
+  revision: number;
+  base_version: number;
+  created_by: number;
+  published_by: number | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type Shift = {
+  id: number;
+  user_id: number;
+  revision: number;
+  opened_at: string;
+  closed_at: string | null;
+  transaction_count: number;
+  cash_total: string;
+  counted_cash: string;
+  difference: string;
 };

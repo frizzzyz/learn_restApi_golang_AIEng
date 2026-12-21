@@ -2,7 +2,6 @@ package config
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -20,18 +19,24 @@ type Config struct {
 }
 
 func Load() (Config, error) {
-	// .env hanya untuk pengembangan lokal. Variabel yang sudah ada di proses
-	// tetap menang, jadi Docker atau CI bisa mengisinya langsung.
-	_ = godotenv.Load()
+	// Dotenv only supplies POS settings; AI credentials must come from the process environment.
+	local, _ := godotenv.Read()
+	for _, name := range []string{"APP_ENV", "PORT", "DATABASE_URL", "JWT_SECRET", "JWT_TTL_MINUTES"} {
+		if _, exists := os.LookupEnv(name); !exists {
+			if value, exists := local[name]; exists {
+				_ = os.Setenv(name, value)
+			}
+		}
+	}
 
 	port, err := strconv.Atoi(env("PORT", "8080"))
 	if err != nil || port < 1 || port > 65535 {
-		return Config{}, fmt.Errorf("PORT tidak valid: %q", env("PORT", ""))
+		return Config{}, errors.New("PORT tidak valid: gunakan angka 1 sampai 65535")
 	}
 
-	ttlMinutes, err := strconv.Atoi(env("JWT_TTL_MINUTES", "480"))
+	ttlMinutes, err := strconv.Atoi(env("JWT_TTL_MINUTES", "120"))
 	if err != nil || ttlMinutes < 1 {
-		return Config{}, fmt.Errorf("JWT_TTL_MINUTES tidak valid: %q", env("JWT_TTL_MINUTES", ""))
+		return Config{}, errors.New("JWT_TTL_MINUTES tidak valid: gunakan bilangan bulat positif")
 	}
 
 	cfg := Config{

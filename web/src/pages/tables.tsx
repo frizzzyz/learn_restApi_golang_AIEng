@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Shell } from "../components/layout";
+import { GuideCard } from "../components/guide-card";
 import { Card, EmptyState } from "../components/ui";
 import { ApiError } from "../lib/api";
 import { formatRupiah } from "../lib/format";
@@ -33,6 +34,10 @@ export function TablePage() {
   } = usePos();
   const [filter, setFilter] = useState<TableStatus | "semua">("semua");
   const [savingId, setSavingId] = useState<number | null>(null);
+  const [pendingChange, setPendingChange] = useState<{
+    tableId: number;
+    status: TableStatus;
+  } | null>(null);
   const [statusError, setStatusError] = useState("");
 
   const canManage = user?.role === "owner" || user?.role === "admin";
@@ -41,15 +46,21 @@ export function TablePage() {
   const countByStatus = (status: TableStatus) =>
     tables.filter((table) => table.status === status).length;
 
-  async function changeStatus(table: DiningTable, status: TableStatus) {
-    if (table.status === status || savingId !== null) {
+  async function confirmChange(table: DiningTable) {
+    if (!pendingChange || pendingChange.tableId !== table.id || savingId !== null) {
+      return;
+    }
+    if (pendingChange.status === table.status) {
+      setPendingChange(null);
       return;
     }
     setSavingId(table.id);
     setStatusError("");
     try {
-      await setTableStatus(table.id, status);
+      await setTableStatus(table.id, pendingChange.status);
+      setPendingChange(null);
     } catch (error) {
+      setPendingChange(null);
       setStatusError(
         error instanceof ApiError ? error.message : "Status meja gagal disimpan.",
       );
@@ -62,6 +73,8 @@ export function TablePage() {
     <Shell page="meja">
       <div className="order-layout">
         <div className="order-main">
+          <GuideCard page="tables" />
+
           <div className="tabs" role="group" aria-label="Filter status meja">
             {filterOrder.map((status) => (
               <button
@@ -131,6 +144,9 @@ export function TablePage() {
               {visible.map((table) => {
                 const isSelected = table.id === tableId;
                 const selectable = table.status === "available";
+                const pending =
+                  pendingChange?.tableId === table.id ? pendingChange.status : null;
+                const saving = savingId === table.id;
                 return (
                   <article
                     key={table.id}
@@ -143,28 +159,62 @@ export function TablePage() {
                     <span className="table-card__status">{statusLabels[table.status]}</span>
                     <div className="table-card__actions">
                       {canManage ? (
-                        <label className="table-card__control">
-                          <span className="sr-only">Status {table.name}</span>
-                          <select
-                            value={table.status}
-                            disabled={savingId === table.id}
-                            onChange={(event) =>
-                              void changeStatus(table, event.target.value as TableStatus)
-                            }
-                          >
-                            {statusOrder.map((status) => (
-                              <option key={status} value={status}>
-                                {statusLabels[status]}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
+                        <>
+                          <label className="table-card__control">
+                            <span className="sr-only">Status {table.name}</span>
+                            <select
+                              value={pending ?? table.status}
+                              disabled={saving || savingId !== null}
+                              onChange={(event) => {
+                                const next = event.target.value as TableStatus;
+                                setStatusError("");
+                                if (next === table.status) {
+                                  setPendingChange(null);
+                                } else {
+                                  setPendingChange({ tableId: table.id, status: next });
+                                }
+                              }}
+                            >
+                              {statusOrder.map((status) => (
+                                <option key={status} value={status}>
+                                  {statusLabels[status]}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          {pending ? (
+                            <div className="table-confirm" role="group" aria-label={`Konfirmasi ubah status ${table.name}`}>
+                              <p className="table-confirm__text">
+                                Ubah {table.name} dari {statusLabels[table.status]} menjadi{" "}
+                                {statusLabels[pending]}? Status hanya berubah setelah dikonfirmasi.
+                              </p>
+                              <div className="table-confirm__actions">
+                                <button
+                                  type="button"
+                                  className="btn btn--primary btn--small"
+                                  onClick={() => void confirmChange(table)}
+                                  disabled={saving}
+                                >
+                                  {saving ? "Menyimpan..." : "Konfirmasi"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn--subtle btn--small"
+                                  onClick={() => setPendingChange(null)}
+                                  disabled={saving}
+                                >
+                                  Batal
+                                </button>
+                              </div>
+                            </div>
+                          ) : null}
+                        </>
                       ) : null}
                       <button
                         type="button"
                         className="btn btn--subtle table-card__select"
                         onClick={() => setTableId(table.id)}
-                        disabled={!selectable}
+                        disabled={!selectable || saving}
                         aria-pressed={isSelected}
                       >
                         {isSelected ? "Dipilih" : "Pilih"}
@@ -177,8 +227,11 @@ export function TablePage() {
           )}
 
           <p className="hint">
-            Hanya meja berstatus tersedia yang bisa dipilih untuk pesanan baru.
-            {canManage ? " Status meja diubah manual lewat pilihan di tiap kartu." : ""}
+            Hanya meja berstatus tersedia yang bisa dipilih untuk pesanan baru. Checkout tidak
+            mengubah status meja.
+            {canManage
+              ? " Perubahan status dilakukan manual dan baru tersimpan setelah dikonfirmasi."
+              : " Hanya owner atau admin yang dapat mengubah status meja; kasir hanya melihat status."}
           </p>
         </div>
 

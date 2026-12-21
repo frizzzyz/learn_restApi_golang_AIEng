@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -11,11 +12,14 @@ import {
   ApiError,
   checkout,
   clearSession,
+  fetchCurrentShift,
   fetchProducts,
   fetchTables,
   getStoredUser,
   getToken,
   login as loginRequest,
+  logoutRequest,
+  openShift,
   SESSION_EXPIRED_EVENT,
   storeSession,
   updateTableStatus,
@@ -26,6 +30,7 @@ import type {
   DiningTable,
   Product,
   Sale,
+  Shift,
   TableStatus,
 } from "../lib/types";
 
@@ -35,6 +40,10 @@ export type CartLine = {
   note: string;
 };
 
+export type ShiftLoadResult =
+  | { ok: true; shift: Shift | null }
+  | { ok: false; error: string };
+
 type PosContextValue = {
   token: string | null;
   user: AuthUser | null;
@@ -42,18 +51,26 @@ type PosContextValue = {
   categories: CategoryRef[];
   catalogLoading: boolean;
   catalogError: string | null;
+  authNotice: string | null;
   tables: DiningTable[];
   tablesLoading: boolean;
   tablesError: string | null;
+  currentShift: Shift | null;
+  shiftLoading: boolean;
+  shiftLoaded: boolean;
+  shiftError: string | null;
   cart: CartLine[];
   itemCount: number;
   subtotal: number;
   tableId: number | null;
   lastReceipt: Sale | null;
   login: (email: string, password: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
   reloadCatalog: () => Promise<void>;
   reloadTables: () => Promise<void>;
+  reloadShift: () => Promise<ShiftLoadResult>;
+  openCurrentShift: () => Promise<Shift>;
+  clearCurrentShift: () => void;
   findProduct: (id: number) => Product | undefined;
   findTable: (id: number) => DiningTable | undefined;
   addItem: (productId: number) => void;
@@ -77,85 +94,229 @@ export function PosProvider({ children }: { children: ReactNode }) {
   const [tables, setTables] = useState<DiningTable[]>([]);
   const [tablesLoading, setTablesLoading] = useState(false);
   const [tablesError, setTablesError] = useState<string | null>(null);
+  const [currentShift, setCurrentShift] = useState<Shift | null>(null);
+  const [shiftLoading, setShiftLoading] = useState(false);
+  const [shiftLoaded, setShiftLoaded] = useState(false);
+  const [shiftError, setShiftError] = useState<string | null>(null);
   const [cart, setCart] = useState<CartLine[]>([]);
   const [tableId, setTableId] = useState<number | null>(null);
   const [lastReceipt, setLastReceipt] = useState<Sale | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const shiftRequestId = useRef(0);
+  const sessionEpoch = useRef(0);
 
-  const logout = useCallback(() => {
-    clearSession();
-    setToken(null);
-    setUser(null);
+  const resetSessionData = useCallback(() => {
     setProducts([]);
+    setCatalogLoading(false);
+    setCatalogError(null);
     setTables([]);
+    setTablesLoading(false);
+    setTablesError(null);
+    setCurrentShift(null);
+    setShiftLoading(false);
+    setShiftLoaded(false);
+    setShiftError(null);
     setCart([]);
     setTableId(null);
     setLastReceipt(null);
   }, []);
 
-  useEffect(() => {
-    function handleExpired() {
-      logout();
-    }
-    window.addEventListener(SESSION_EXPIRED_EVENT, handleExpired);
-    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, handleExpired);
-  }, [logout]);
+  const clearLocalSessionState = useCallback(() => {
+    sessionEpoch.current += 1;
+    shiftRequestId.current += 1;
+    clearSession();
+    setToken(null);
+    setUser(null);
+    resetSessionData();
+    setAuthNotice(null);
+  }, [resetSessionData]);
 
-  const login = useCallback(async (email: string, password: string) => {
-    const session = await loginRequest(email, password);
-    storeSession(session.token, session.user);
-    setToken(session.token);
-    setUser(session.user);
-  }, []);
-
-  const reloadCatalog = useCallback(async () => {
-    if (!getToken()) {
+  const logout = useCallback(async () => {
+    const requestToken = getToken();
+    clearLocalSessionState();
+    const loggedOutEpoch = sessionEpoch.current;
+    if (!requestToken) {
       return;
     }
+    try {
+      await logoutRequest(requestToken);
+    } catch (error) {
+      if (sessionEpoch.current !== loggedOutEpoch || getToken() !== null) {
+        return;
+      }
+      const detail =
+        error instanceof ApiError
+          ? error.message
+          : "Permintaan keluar ke server gagal.";
+      setAuthNotice(
+        `Sesi lokal sudah dihapus, tetapi ${detail} Token mungkin masih berlaku di server sampai kedaluwarsa.`,
+      );
+    }
+  }, [clearLocalSessionState]);
+
+  useEffect(() => {
+    window.addEventListener(SESSION_EXPIRED_EVENT, clearLocalSessionState);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, clearLocalSessionState);
+  }, [clearLocalSessionState]);
+
+  const login = useCallback(
+    async (email: string, password: string) => {
+      const session = await loginRequest(email, password);
+      sessionEpoch.current += 1;
+      shiftRequestId.current += 1;
+      storeSession(session.token, session.user);
+      resetSessionData();
+      setAuthNotice(null);
+      setToken(session.token);
+      setUser(session.user);
+    },
+    [resetSessionData],
+  );
+
+  const reloadCatalog = useCallback(async () => {
+    const requestToken = getToken();
+    if (!requestToken) {
+      return;
+    }
+    const epoch = sessionEpoch.current;
+    const isCurrent = () =>
+      sessionEpoch.current === epoch && getToken() === requestToken;
     setCatalogLoading(true);
     setCatalogError(null);
     try {
       const page = await fetchProducts();
+      if (!isCurrent()) {
+        return;
+      }
       setProducts(page.items);
     } catch (error) {
+      if (!isCurrent()) {
+        return;
+      }
       if (error instanceof ApiError && error.status === 401) {
-        logout();
+        clearLocalSessionState();
         return;
       }
       setCatalogError(
         error instanceof ApiError ? error.message : "Katalog gagal dimuat.",
       );
     } finally {
-      setCatalogLoading(false);
+      if (isCurrent()) {
+        setCatalogLoading(false);
+      }
     }
-  }, [logout]);
+  }, [clearLocalSessionState]);
 
   const reloadTables = useCallback(async () => {
-    if (!getToken()) {
+    const requestToken = getToken();
+    if (!requestToken) {
       return;
     }
+    const epoch = sessionEpoch.current;
+    const isCurrent = () =>
+      sessionEpoch.current === epoch && getToken() === requestToken;
     setTablesLoading(true);
     setTablesError(null);
     try {
-      setTables(await fetchTables());
+      const tables = await fetchTables();
+      if (!isCurrent()) {
+        return;
+      }
+      setTables(tables);
     } catch (error) {
+      if (!isCurrent()) {
+        return;
+      }
       if (error instanceof ApiError && error.status === 401) {
-        logout();
+        clearLocalSessionState();
         return;
       }
       setTablesError(
         error instanceof ApiError ? error.message : "Daftar meja gagal dimuat.",
       );
     } finally {
-      setTablesLoading(false);
+      if (isCurrent()) {
+        setTablesLoading(false);
+      }
     }
-  }, [logout]);
+  }, [clearLocalSessionState]);
+
+  const reloadShift = useCallback(async (): Promise<ShiftLoadResult> => {
+    const requestToken = getToken();
+    if (!requestToken) {
+      return { ok: true, shift: null };
+    }
+    const epoch = sessionEpoch.current;
+    const isCurrent = () =>
+      sessionEpoch.current === epoch && getToken() === requestToken;
+    const requestId = ++shiftRequestId.current;
+    setShiftLoading(true);
+    setShiftError(null);
+    try {
+      const shift = await fetchCurrentShift();
+      if (isCurrent() && requestId === shiftRequestId.current) {
+        setCurrentShift(shift);
+        setShiftLoaded(true);
+      }
+      return { ok: true, shift };
+    } catch (error) {
+      if (!isCurrent()) {
+        return { ok: false, error: "Sesi berakhir. Silakan masuk lagi." };
+      }
+      if (error instanceof ApiError && error.status === 401) {
+        clearLocalSessionState();
+        return { ok: false, error: "Sesi berakhir. Silakan masuk lagi." };
+      }
+      if (error instanceof ApiError && error.status === 404) {
+        if (requestId === shiftRequestId.current) {
+          setCurrentShift(null);
+          setShiftLoaded(true);
+        }
+        return { ok: true, shift: null };
+      }
+      const message =
+        error instanceof ApiError ? error.message : "Status shift gagal dimuat.";
+      if (requestId === shiftRequestId.current) {
+        setShiftError(message);
+      }
+      return { ok: false, error: message };
+    } finally {
+      if (isCurrent() && requestId === shiftRequestId.current) {
+        setShiftLoading(false);
+      }
+    }
+  }, [clearLocalSessionState]);
+
+  const openCurrentShift = useCallback(async (): Promise<Shift> => {
+    const requestToken = getToken();
+    const epoch = sessionEpoch.current;
+    const shift = await openShift();
+    if (sessionEpoch.current !== epoch || getToken() !== requestToken) {
+      return shift;
+    }
+    shiftRequestId.current += 1;
+    setCurrentShift(shift);
+    setShiftLoaded(true);
+    setShiftError(null);
+    setShiftLoading(false);
+    return shift;
+  }, []);
+
+  const clearCurrentShift = useCallback(() => {
+    shiftRequestId.current += 1;
+    setCurrentShift(null);
+    setShiftLoaded(true);
+    setShiftError(null);
+    setShiftLoading(false);
+  }, []);
 
   useEffect(() => {
     if (token) {
       void reloadCatalog();
       void reloadTables();
+      void reloadShift();
     }
-  }, [token, reloadCatalog, reloadTables]);
+  }, [token, reloadCatalog, reloadTables, reloadShift]);
 
   const findProduct = useCallback(
     (id: number) => products.find((product) => product.id === id),
@@ -209,8 +370,13 @@ export function PosProvider({ children }: { children: ReactNode }) {
 
   const setTableStatus = useCallback(
     async (id: number, status: TableStatus) => {
+      const requestToken = getToken();
+      const epoch = sessionEpoch.current;
       try {
         const updated = await updateTableStatus(id, status);
+        if (sessionEpoch.current !== epoch || getToken() !== requestToken) {
+          return;
+        }
         setTables((current) =>
           current.map((table) => (table.id === id ? updated : table)),
         );
@@ -219,13 +385,18 @@ export function PosProvider({ children }: { children: ReactNode }) {
         );
         setTablesError(null);
       } catch (error) {
-        if (error instanceof ApiError && error.status === 401) {
-          logout();
+        if (
+          error instanceof ApiError &&
+          error.status === 401 &&
+          sessionEpoch.current === epoch &&
+          getToken() === requestToken
+        ) {
+          clearLocalSessionState();
         }
         throw error;
       }
     },
-    [logout],
+    [clearLocalSessionState],
   );
 
   const categories = useMemo(() => {
@@ -254,22 +425,43 @@ export function PosProvider({ children }: { children: ReactNode }) {
 
   const pay = useCallback(
     async (paid: number): Promise<Sale> => {
+      if (!currentShift) {
+        throw new ApiError("Buka shift terlebih dahulu sebelum checkout.", 409);
+      }
+      const requestToken = getToken();
+      const epoch = sessionEpoch.current;
       const tableLabel = tableId ? findTable(tableId)?.name ?? "" : "";
-      const sale = await checkout({
-        tableLabel,
-        paid,
-        items: cart.map((line) => ({
-          productId: line.productId,
-          quantity: line.qty,
-          note: line.note.trim(),
-        })),
-      });
-      setLastReceipt(sale);
-      setCart([]);
-      setTableId(null);
-      return sale;
+      try {
+        const sale = await checkout({
+          tableLabel,
+          paid,
+          items: cart.map((line) => ({
+            productId: line.productId,
+            quantity: line.qty,
+            note: line.note.trim(),
+          })),
+        });
+        if (sessionEpoch.current !== epoch || getToken() !== requestToken) {
+          return sale;
+        }
+        setLastReceipt(sale);
+        setCart([]);
+        setTableId(null);
+        void reloadShift();
+        return sale;
+      } catch (error) {
+        if (
+          sessionEpoch.current === epoch &&
+          getToken() === requestToken &&
+          error instanceof ApiError &&
+          error.status === 409
+        ) {
+          void reloadShift();
+        }
+        throw error;
+      }
     },
-    [cart, tableId, findTable],
+    [cart, tableId, findTable, currentShift, reloadShift],
   );
 
   const value: PosContextValue = {
@@ -279,9 +471,14 @@ export function PosProvider({ children }: { children: ReactNode }) {
     categories,
     catalogLoading,
     catalogError,
+    authNotice,
     tables,
     tablesLoading,
     tablesError,
+    currentShift,
+    shiftLoading,
+    shiftLoaded,
+    shiftError,
     cart,
     itemCount,
     subtotal,
@@ -291,6 +488,9 @@ export function PosProvider({ children }: { children: ReactNode }) {
     logout,
     reloadCatalog,
     reloadTables,
+    reloadShift,
+    openCurrentShift,
+    clearCurrentShift,
     findProduct,
     findTable,
     addItem,

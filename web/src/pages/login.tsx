@@ -6,7 +6,7 @@ import { Button, Field } from "../components/ui";
 
 export function LoginPage() {
   const navigate = useNavigate();
-  const { token, login } = usePos();
+  const { token, login, authNotice } = usePos();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -79,6 +79,12 @@ export function LoginPage() {
         <div className="auth__card">
           <h2>Masuk</h2>
           <p className="auth__subtitle">Gunakan akun kasir untuk membuka shift.</p>
+
+          {authNotice ? (
+            <div className="notice notice--warning" role="alert">
+              <p>{authNotice}</p>
+            </div>
+          ) : null}
 
           <form className="form" onSubmit={handleSubmit} noValidate>
             <Field

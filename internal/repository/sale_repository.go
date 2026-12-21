@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"pos-api/internal/apperr"
 	"pos-api/internal/model"
@@ -57,6 +58,17 @@ func (r *saleRepository) NextInvoiceSequence(ctx context.Context) (int64, error)
 // transaksi. Kalau salah satu gagal, tidak ada penjualan setengah jadi.
 func (r *saleRepository) Create(ctx context.Context, sale *model.Sale, log *model.AuditLog) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Checkout and close lock the same row before reading or changing shift totals.
+		var shift model.Shift
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("user_id = ? AND closed_at IS NULL", sale.UserID).First(&shift).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return apperr.Conflict("buka shift sebelum checkout")
+		}
+		if err != nil {
+			return err
+		}
+		sale.ShiftID = &shift.ID
 		if err := tx.Omit("User", "Items", "Payment").Create(sale).Error; err != nil {
 			return err
 		}
@@ -83,7 +95,7 @@ func (r *saleRepository) Create(ctx context.Context, sale *model.Sale, log *mode
 				return err
 			}
 		}
-		return nil
+		return tx.Model(&shift).UpdateColumn("revision", gorm.Expr("revision + 1")).Error
 	})
 }
 
